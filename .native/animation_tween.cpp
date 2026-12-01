@@ -184,7 +184,7 @@ constexpr uint8_t postOverlayRender[] = {
     0xB4,0x24,0xD0,0x00,0x00,0x00,0x48,0x81,0xC3,0x20,0x01,0x00,
     0x00,0x48,0x3B,0x5F,0x38,
 };
-// 包括按符号查节点、读取子项vector首尾以及0x120字节步长的完整控制流。
+// 包括按符号查节点、读取子项vector首尾的控制流；0x120字节步长由递归调用点校验
 constexpr uint8_t kOverlayLayout[] = {
     0x49,0x8B,0x51,0x08,0x48,0x89,0x8C,0x24,0xD8,0x00,0x00,0x00,
     0x48,0x3B,0xCA,0x74,0x13,0x8B,0x41,0x18,0x41,0x39,0x40,0x10,
@@ -200,11 +200,16 @@ constexpr uint8_t kOverlayLayout[] = {
     0x48,0x8B,0x5F,0x30,0x48,0x3B,0x5F,0x38,0x0F,0x84,0x51,0x04,
     0x00,0x00,
 };
+constexpr size_t kOverlayLayoutCall = 117;
+static_assert(kOverlayLayout[kOverlayLayoutCall] == 0xE8, "overlay layout call opcode");
 static bool VerifyOverlayLayout(const uint8_t* text, size_t size) {
     unsigned matches = 0;
     if (size >= sizeof(kOverlayLayout))
         for (size_t i = 0; i <= size - sizeof(kOverlayLayout); ++i)
-            if (text[i] == kOverlayLayout[0] && !memcmp(text + i, kOverlayLayout, sizeof(kOverlayLayout))) ++matches;
+            if (text[i] == kOverlayLayout[0] &&
+                !memcmp(text + i, kOverlayLayout, kOverlayLayoutCall + 1) &&
+                !memcmp(text + i + kOverlayLayoutCall + 5, kOverlayLayout + kOverlayLayoutCall + 5,
+                        sizeof(kOverlayLayout) - kOverlayLayoutCall - 5)) ++matches;
     return matches == 1;
 }
 
@@ -458,7 +463,7 @@ template<size_t N> bool Publish(std::array<Hook, N>& hooks, FrameIdentityHook* i
 
 bool Initialize() {
     if (!PrepareLog()) return Fail("log_open_failed");
-    Log("initialize version=0.1.10");
+    Log("initialize version=0.1.11");
     wchar_t executable[32768]{};
     const DWORD count = GetModuleFileNameW(nullptr, executable, 32768);
     if (!count || count >= 32768) return Fail("exe_path_failed");
@@ -531,7 +536,7 @@ bool Initialize() {
 } // namespace
 
 #define HS_EXPORT extern "C" __declspec(dllexport)
-HS_EXPORT const char* HS_Version() { return "0.1.10"; }
+HS_EXPORT const char* HS_Version() { return "0.1.11"; }
 HS_EXPORT const char* HS_LastError() { return g_lastError; }
 HS_EXPORT int HS_Initialize() {
     AcquireSRWLockExclusive(&g_initLock);

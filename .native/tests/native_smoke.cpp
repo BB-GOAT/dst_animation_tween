@@ -951,6 +951,28 @@ void CheckOverlayPath() {
     g_origOverlayRender=nullptr; g_tlsLastParentKey=0; g_tlsOverlayChildKey=0;
 }
 
+void CheckOverlayLayout() {
+    std::vector<uint8_t> oldLayout(std::begin(kOverlayLayout), std::end(kOverlayLayout));
+    assert(VerifyOverlayLayout(oldLayout.data(), oldLayout.size()));
+
+    auto currentLayout = oldLayout;
+    const uint8_t currentDisplacement[] = {0xA4, 0xF0, 0xFF, 0xFF};
+    memcpy(currentLayout.data() + kOverlayLayoutCall + 1, currentDisplacement, 4);
+    assert(!memcmp(oldLayout.data(), currentLayout.data(), kOverlayLayoutCall + 1));
+    assert(memcmp(oldLayout.data(), currentLayout.data(), oldLayout.size()));
+    assert(VerifyOverlayLayout(currentLayout.data(), currentLayout.size()));
+    // 除call位移外，任何已校验的操作码、字段、寄存器或分支变化仍拒绝
+    for (size_t i = 0; i < currentLayout.size(); ++i) {
+        if (i > kOverlayLayoutCall && i < kOverlayLayoutCall + 5) continue;
+        currentLayout[i] ^= 1;
+        assert(!VerifyOverlayLayout(currentLayout.data(), currentLayout.size()));
+        currentLayout[i] ^= 1;
+    }
+    assert(!VerifyOverlayLayout(currentLayout.data(), currentLayout.size() - 1));
+    currentLayout.insert(currentLayout.end(), oldLayout.begin(), oldLayout.end());
+    assert(!VerifyOverlayLayout(currentLayout.data(), currentLayout.size()));
+}
+
 int main() {
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     CheckMatrixAxes();
@@ -963,6 +985,7 @@ int main() {
     CheckFrameGeometry();
     CheckNestedFrames();
     CheckOverlayPath();
+    CheckOverlayLayout();
     CheckMenuBatGroups();
     CheckLocalPlans();
     CheckFireflyInterpolation();
