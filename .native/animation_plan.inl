@@ -225,7 +225,12 @@ struct ContinuitySample {
     float m[6];
     float determinant;
 };
-static std::vector<int> BuildOrdinaryCorrespondence(const AnimFrame& first, const AnimFrame& second) {
+struct MotionOffset {
+    float x = 0, y = 0;
+    bool supported = false;
+};
+static std::vector<int> MatchOrdinaryElements(const AnimFrame& first, const AnimFrame& second,
+                                           const std::vector<MotionOffset>* offsets = nullptr) {
     const uint32_t n0 = first.num_elements, n1 = second.num_elements;
     std::vector<int> mapping(n0, -1);
     std::vector<uint8_t> grouped(n0, 0), reserved(n1, 0);
@@ -250,6 +255,8 @@ static std::vector<int> BuildOrdinaryCorrespondence(const AnimFrame& first, cons
         for (uint32_t j = 0; j < n1; ++j)
             if (second.elements[j].symbol_hash == symbol) targets.push_back(j);
         if (targets.empty()) continue;
+        if (offsets && std::none_of(sources.begin(), sources.end(),
+            [&](uint32_t i) { return (*offsets)[i].supported; })) continue;
         if (sources.size() == 1 && targets.size() == 1 &&
             first.elements[sources[0]].layer_hash == second.elements[targets[0]].layer_hash) {
             mapping[sources[0]] = static_cast<int>(targets[0]); reserved[targets[0]] = 1;
@@ -339,7 +346,8 @@ static std::vector<int> BuildOrdinaryCorrespondence(const AnimFrame& first, cons
                     !(sourceOld[a] > sourceNew[a] && targetOld[b] < targetNew[b])) continue;
                 const auto& u = start[sources[a]]; const auto& v = end[targets[b]];
                 if (u.determinant * v.determinant < 0) continue;
-                const float dx = u.m[4] - v.m[4], dy = u.m[5] - v.m[5];
+                const float dx = u.m[4] - v.m[4] + (offsets ? (*offsets)[sources[a]].x : 0);
+                const float dy = u.m[5] - v.m[5] + (offsets ? (*offsets)[sources[a]].y : 0);
                 const float shift = dx * dx + dy * dy;
                 // 可接受最优分数最多1600；位移分数已超过其四倍的候选，
                 // 不会改变唯一最优和四倍间隔判据，提前跳过完整矩阵比较。
@@ -362,6 +370,112 @@ static std::vector<int> BuildOrdinaryCorrespondence(const AnimFrame& first, cons
                 rowBest[a] * 4.0f + 1e-6f < rowNext[a] && colBest[b] * 4.0f + 1e-6f < colNext[b])
                 mapping[sources[a]] = static_cast<int>(targets[b]);
         }
+    }
+    return mapping;
+}
+
+struct MotionAnchor {
+    float x, y, dx, dy;
+};
+static std::vector<MotionAnchor> FindMotionAnchors(const AnimFrame& first, const AnimFrame& second) {
+    std::vector<MotionAnchor> anchors;
+    for (uint32_t i = 0; i < first.num_elements; ++i) {
+        const auto& a = first.elements[i];
+        uint32_t before = 0, after = 0, target = 0;
+        for (uint32_t k = 0; k < first.num_elements; ++k)
+            before += first.elements[k].symbol_hash == a.symbol_hash && first.elements[k].layer_hash == a.layer_hash;
+        if (before != 1) continue;
+        for (uint32_t j = 0; j < second.num_elements; ++j)
+            if (second.elements[j].symbol_hash == a.symbol_hash && second.elements[j].layer_hash == a.layer_hash) {
+                ++after; target = j;
+            }
+        if (after != 1 || !PrepareMatrix(a.m, second.elements[target].m).mode) continue;
+        const auto& b = second.elements[target];
+        const float x = HalfToFloat(a.m[4]), y = HalfToFloat(a.m[5]);
+        anchors.push_back({x, y, HalfToFloat(b.m[4]) - x, HalfToFloat(b.m[5]) - y});
+    }
+    return anchors;
+}
+static MotionOffset FindCommonMotion(const AnimFrame& first, const AnimFrame& second,
+    const std::vector<uint32_t>& sources, const std::vector<uint32_t>& targets,
+    uint32_t layer, const std::vector<MotionAnchor>& anchors) {
+    float x = 0, y = 0, dx = 0, dy = 0;
+    uint32_t before = 0, after = 0;
+    for (uint32_t i : sources) if (first.elements[i].layer_hash == layer) {
+        x += HalfToFloat(first.elements[i].m[4]); y += HalfToFloat(first.elements[i].m[5]); ++before;
+    }
+    for (uint32_t j : targets) if (second.elements[j].layer_hash == layer) {
+        dx += HalfToFloat(second.elements[j].m[4]); dy += HalfToFloat(second.elements[j].m[5]); ++after;
+    }
+    if (before < 2 || before != after || anchors.size() < 2) return {};
+    x /= before; y /= before; dx = dx / after - x; dy = dy / after - y;
+    std::vector<std::pair<float, const MotionAnchor*>> nearest;
+    for (const auto& anchor : anchors)
+        nearest.push_back({(anchor.x-x)*(anchor.x-x)+(anchor.y-y)*(anchor.y-y), &anchor});
+    std::sort(nearest.begin(), nearest.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    const size_t count = (std::min)(size_t(3), nearest.size());
+    std::array<float, 3> xs{}, ys{};
+    for (size_t k = 0; k < count; ++k) { xs[k] = nearest[k].second->dx; ys[k] = nearest[k].second->dy; }
+    std::sort(xs.begin(), xs.begin() + count); std::sort(ys.begin(), ys.begin() + count);
+    const float mx = xs[count / 2], my = ys[count / 2];
+    uint32_t support = 0;
+    // 至少两个附近唯一部件与该组共同运动一致，容许5个动画局部单位的偏差
+    for (size_t k = 0; k < count; ++k) {
+        const float ex = nearest[k].second->dx - mx, ey = nearest[k].second->dy - my;
+        support += ex*ex + ey*ey <= 25;
+    }
+    if (support < 2 || (dx-mx)*(dx-mx)+(dy-my)*(dy-my) > 25) return {};
+    return {mx, my, true};
+}
+static std::vector<int> BuildOrdinaryCorrespondence(const AnimFrame& first, const AnimFrame& second) {
+    auto mapping = MatchOrdinaryElements(first, second);
+    std::vector<uint8_t> grouped(first.num_elements, 0);
+    std::vector<MotionOffset> offsets;
+    std::vector<MotionAnchor> anchors;
+    // 仅在发现整组失败者时准备运动参照，结果仍由现有PairPlan缓存
+    for (uint32_t seed = 0; seed < first.num_elements; ++seed) {
+        if (mapping[seed] >= 0 || grouped[seed]) continue;
+        const uint32_t symbol = first.elements[seed].symbol_hash;
+        std::vector<uint32_t> sources, targets;
+        bool unmatched = true;
+        for (uint32_t i = 0; i < first.num_elements; ++i) if (first.elements[i].symbol_hash == symbol) {
+            grouped[i] = 1; sources.push_back(i); unmatched &= mapping[i] < 0;
+        }
+        if (!unmatched || sources.size() < 2) continue;
+        for (uint32_t j = 0; j < second.num_elements; ++j)
+            if (second.elements[j].symbol_hash == symbol) targets.push_back(j);
+        if (sources.size() != targets.size()) continue;
+        if (offsets.empty()) {
+            offsets.resize(first.num_elements);
+            anchors = FindMotionAnchors(first, second);
+        }
+        for (size_t a = 0; a < sources.size(); ++a) {
+            const uint32_t layer = first.elements[sources[a]].layer_hash;
+            const auto prior = std::find_if(sources.begin(), sources.begin() + a,
+                [&](uint32_t i) { return first.elements[i].layer_hash == layer; });
+            offsets[sources[a]] = prior != sources.begin() + a ? offsets[*prior] :
+                FindCommonMotion(first, second, sources, targets, layer, anchors);
+        }
+    }
+    if (std::none_of(offsets.begin(), offsets.end(), [](const auto& offset) { return offset.supported; })) return mapping;
+    const auto proposal = MatchOrdinaryElements(first, second, &offsets);
+    std::vector<uint8_t> occupied(second.num_elements, 0), checked(first.num_elements, 0);
+    for (int j : mapping) if (j >= 0) occupied[j] = 1;
+    for (uint32_t seed = 0; seed < first.num_elements; ++seed) {
+        if (!offsets[seed].supported || checked[seed]) continue;
+        const auto& a = first.elements[seed];
+        std::vector<uint32_t> members;
+        bool complete = true;
+        for (uint32_t i = 0; i < first.num_elements; ++i)
+            if (first.elements[i].symbol_hash == a.symbol_hash && first.elements[i].layer_hash == a.layer_hash) {
+                checked[i] = 1; members.push_back(i);
+                const int j = proposal[i];
+                if (mapping[i] >= 0 || j < 0 || occupied[j] || second.elements[j].layer_hash != a.layer_hash ||
+                    !PrepareMatrix(first.elements[i].m, second.elements[j].m).mode) complete = false;
+            }
+        if (!complete) continue;
+        // 整组一对一成立才接纳，已有对应和原始输出矩阵均保持原有规则
+        for (uint32_t i : members) { mapping[i] = proposal[i]; occupied[proposal[i]] = 1; }
     }
     return mapping;
 }

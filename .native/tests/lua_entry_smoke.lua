@@ -7,6 +7,7 @@ assert(info.author == "冰冰羊" and not info.configuration_options)
 local function run(label, native, previous)
     local globals, lines, imports = {}, {}, 0
     for k, v in pairs(_G) do globals[k] = v end
+    globals.CWD = "X:/DST/data"
     globals.print = function(value) lines[#lines + 1] = value end
     globals.TheNet = {IsDedicated = function() return label == "dedicated" end}
     globals.require = function(name)

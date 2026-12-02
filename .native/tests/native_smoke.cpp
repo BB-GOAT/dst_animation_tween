@@ -331,6 +331,58 @@ void CheckOrdinaryCorrespondence() {
 }
 
 
+void CheckCommonMotion() {
+    // 原版骑乘run_loop左右朝向第0到1帧的眼、脸、头和嘴部矩阵
+    const float values[2][5][6] = {
+        {
+            {-0.963684082f,-0.0509185791f,-0.0525360107f,0.994354188f,484.450714f,-186.1492f},
+            {1.23378003f,-0.167053193f,0.138397202f,1.02203405f,320.100708f,-174.149094f},
+            {0.994354308f,0.0525352284f,-0.0525352284f,0.994354308f,355.450714f,-198.299103f},
+            {0.994354308f,0.0525352284f,-0.0525352284f,0.994354308f,356.200592f,-207.049103f},
+            {0.982361019f,0.160582706f,-0.160582706f,0.982361019f,380.854187f,-155.570496f},
+        }, {
+            {-0.963684082f,-0.0509185791f,-0.0525360107f,0.994354188f,511.300293f,-151.374603f},
+            {1.23378003f,-0.167053193f,0.138397202f,1.02203405f,346.950287f,-136.374603f},
+            {0.995572329f,0.0200232808f,-0.0200232808f,0.995572329f,381.475311f,-160.899597f},
+            {0.995572329f,0.0200232808f,-0.0200232808f,0.995572329f,381.925293f,-169.649597f},
+            {0.987106621f,0.128410593f,-0.128410593f,0.987106621f,408.238098f,-119.041298f},
+        }
+    };
+    const uint32_t symbols[] = {3936706706u,3936706706u,3156806189u,3937601072u,128};
+    AnimElement elements[2][5]{};
+    AnimFrame frames[2]{};
+    for (unsigned f = 0; f < 2; ++f) {
+        frames[f].elements = elements[f]; frames[f].num_elements = 5;
+        for (unsigned i = 0; i < 5; ++i) {
+            auto& e = elements[f][i];
+            e.symbol_hash = symbols[i]; e.layer_hash = 1; e.frame_num = 3;
+            for (unsigned k = 0; k < 6; ++k) e.m[k] = FloatToHalf(values[f][i][k]);
+        }
+    }
+    const auto baseline = MatchOrdinaryElements(frames[0], frames[1]);
+    assert(baseline == std::vector<int>({-1,-1,2,3,4}));
+    assert(BuildOrdinaryCorrespondence(frames[0], frames[1]) == std::vector<int>({0,1,2,3,4}));
+    const auto plan = PreparePair(frames[0], frames[0], frames[1]);
+    for (unsigned i = 0; i < 2; ++i) {
+        uint16_t before[6], after[6];
+        ApplyMatrix(plan->matrices[plan->firstOrder[i]], .49f, before);
+        ApplyMatrix(plan->matrices[plan->secondOrder[i]], .51f, after);
+        assert(fabsf(HalfToFloat(after[4])-HalfToFloat(before[4])) < 2);
+        assert(fabsf(HalfToFloat(after[5])-HalfToFloat(before[5])) < 2);
+    }
+    std::reverse(std::begin(elements[1]), std::end(elements[1]));
+    assert(BuildOrdinaryCorrespondence(frames[0], frames[1]) == std::vector<int>({4,3,2,1,0}));
+    std::reverse(std::begin(elements[1]), std::end(elements[1]));
+    // 没有运动参照时，两只眼睛保持原来的拒绝结果
+    frames[0].num_elements = frames[1].num_elements = 2;
+    assert(BuildOrdinaryCorrespondence(frames[0], frames[1]) == std::vector<int>({-1,-1}));
+    frames[0].num_elements = frames[1].num_elements = 5;
+    // 附近唯一部件不支持该组运动时，不恢复对应
+    for (unsigned i = 2; i < 5; ++i)
+        memcpy(elements[1][i].m, elements[0][i].m, sizeof(elements[0][i].m));
+    assert(BuildOrdinaryCorrespondence(frames[0], frames[1]) == baseline);
+}
+
 void CheckEndpointTransitions() {
     // 前后层切换、重复元素换序、独立出生与消失不能改成跨实例的拉伸。
     AnimElement elements[2][4]{};
@@ -981,6 +1033,7 @@ int main() {
     CheckUnsupportedFireflyFallback();
     CheckRepeatedRegularBones();
     CheckOrdinaryCorrespondence();
+    CheckCommonMotion();
     CheckEndpointTransitions();
     CheckFrameGeometry();
     CheckNestedFrames();
