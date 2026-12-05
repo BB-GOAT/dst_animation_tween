@@ -2,19 +2,11 @@ GLOBAL.setmetatable(env, { __index = function(_, key) return GLOBAL.rawget(GLOBA
 
 local G = GLOBAL
 local prefix = "[动画补帧] "
-if G.TheNet and G.TheNet:IsDedicated() then return end
 
-local ffi = ffi
+local ctx = ...
+local ffi = require("ffi")
 
--- 临时代码：兼容旧版luajit
-if not ffi then
-    local success, res = pcall(require, "ffi")
-    if success then
-        ffi = res
-    end
-end
-
-if not ffi or ffi.os ~= "Windows" or not ffi.abi("64bit") then
+if not ffi or not ctx.is_windows then
     G.print(prefix .. "需要 Windows x64 LuaJIT FFI，本次已跳过")
     return
 end
@@ -57,7 +49,7 @@ local function LoadModDLL(dllname)
         local id = modname:match("^workshop%-(%d+)$")
         local path
         if id then
-            local injector = GameInjector
+            local injector = ctx.injector
             Check(injector and G.type(injector.DS_LUAJIT_get_workshop_dir) == "function",
                 "无法获取创意工坊目录：Luajit 接口不可用")
             local workshopPath = injector.DS_LUAJIT_get_workshop_dir()

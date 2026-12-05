@@ -1,0 +1,7 @@
+{
+  "id": "bbgoat.dst_animation_tween",
+  "lua": {
+    "entry": "plugin_main.lua",
+    "requires": ["vm.luajit"]
+  }
+}
