@@ -172,7 +172,7 @@ constexpr uint8_t preMain[] = {0x8B,0x93,0xC0,0,0,0,0x48,0x8B,0x8B,0xB0,0,0,0,0x
 constexpr uint8_t postMain[] = {0x4C,0x8B,0xF0,0x48,0x89,0x84,0x24};
 constexpr uint8_t preOverlay[] = {0x8B,0x53,0x10,0x48,0x8B,0x0B,0xF3,0x0F,0x10,0x53,0x14,0xE8};
 constexpr uint8_t postOverlay[] = {0x48,0x8B,0xF0,0x48,0x85,0xC0,0x0F,0x84};
-constexpr uint8_t preUI[] = {0x8B,0x93,0x14,0x01,0,0,0xF3,0x0F,0x10,0x93,0x18,0x01,0,0,0xE8};
+constexpr uint8_t preUI[] = {0x8B,0x93,0,0,0,0,0xF3,0x0F,0x10,0x93,0,0,0,0,0xE8};
 constexpr uint8_t postUI[] = {0x48,0x8B,0xE8,0x48,0x85,0xC0,0x0F,0x84};
 
 constexpr uint8_t preOverlayRender[] = {
@@ -213,14 +213,29 @@ static bool VerifyOverlayLayout(const uint8_t* text, size_t size) {
     return matches == 1;
 }
 
-bool FindUnique(Hook& hook, uint8_t* start, size_t size) {
+bool MatchesUIFields(const uint8_t* bytes, const uint8_t* expectedTarget) {
+    // UI 调用从同一个 rbx 节点读取相邻的模式和时间字段，字段位置可随游戏版本移动
+    if (memcmp(bytes, preUI, 2) || memcmp(bytes + 6, preUI + 6, 4) || bytes[14] != 0xE8)
+        return false;
+    int32_t modeOffset, timeOffset, relativeCall;
+    memcpy(&modeOffset, bytes + 2, sizeof(modeOffset));
+    memcpy(&timeOffset, bytes + 10, sizeof(timeOffset));
+    memcpy(&relativeCall, bytes + 15, sizeof(relativeCall));
+    return static_cast<int64_t>(timeOffset) - modeOffset == 4 &&
+        reinterpret_cast<intptr_t>(bytes + 19) + relativeCall == reinterpret_cast<intptr_t>(expectedTarget);
+}
+
+bool FindUnique(Hook& hook, uint8_t* start, size_t size, const uint8_t* originalFrameTarget) {
     const size_t total = hook.preSize + 4 + hook.postSize;
+    const bool isUI = hook.pre == preUI;
     unsigned matches = 0;
     if (size < total) return false;
     for (size_t offset = 0; offset <= size - total; ++offset) {
-        if (start[offset] == hook.pre[0] && !memcmp(start + offset, hook.pre, hook.preSize)
-            && !memcmp(start + offset + hook.preSize + 4, hook.post, hook.postSize)) {
-            hook.call = start + offset + hook.preSize - 1;
+        auto* candidate = start + offset;
+        if (candidate[0] == hook.pre[0] &&
+            (isUI ? MatchesUIFields(candidate, originalFrameTarget) : !memcmp(candidate, hook.pre, hook.preSize)) &&
+            !memcmp(candidate + hook.preSize + 4, hook.post, hook.postSize)) {
+            hook.call = candidate + hook.preSize - 1;
             ++matches;
         }
     }
@@ -484,7 +499,8 @@ bool Initialize() {
     if (!FindFrameIdentitySite(identity, start, size)) return Fail("frame_identity_signature_not_unique_or_missing");
     uint8_t* original = nullptr;
     for (auto& h : hooks) {
-        if (!FindUnique(h, start, size)) return Fail("signature_not_unique_or_missing");
+        if (!FindUnique(h, start, size, original))
+            return Fail("signature_not_unique_or_missing");
         memcpy(&h.before, h.call + 1, 4);
         const auto address = reinterpret_cast<intptr_t>(h.call + 5) + h.before;
         const auto begin = reinterpret_cast<intptr_t>(start);

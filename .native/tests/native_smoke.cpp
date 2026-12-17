@@ -1025,6 +1025,30 @@ void CheckOverlayLayout() {
     assert(!VerifyOverlayLayout(currentLayout.data(), currentLayout.size()));
 }
 
+void CheckUISignature() {
+    std::array<uint8_t, 96> text{};
+    auto* target = text.data() + 80;
+    // UI 调用点在两版游戏中的字段位移不同，调用后的返回值处理一致
+    const uint8_t oldSite[] = {
+        0x8B,0x93,0x14,0x01,0,0,0xF3,0x0F,0x10,0x93,0x18,0x01,0,0,
+        0xE8,61,0,0,0,0x48,0x8B,0xE8,0x48,0x85,0xC0,0x0F,0x84
+    };
+    const uint8_t newSite[] = {
+        0x8B,0x93,0x50,0x01,0,0,0xF3,0x0F,0x10,0x93,0x54,0x01,0,0,
+        0xE8,29,0,0,0,0x48,0x8B,0xE8,0x48,0x85,0xC0,0x0F,0x84
+    };
+    Hook ui{"ui",preUI,sizeof(preUI),postUI,sizeof(postUI),nullptr,false};
+    memcpy(text.data(), oldSite, sizeof(oldSite));
+    assert(FindUnique(ui, text.data(), text.size(), target) && ui.call == text.data() + 14);
+
+    memcpy(text.data() + 32, newSite, sizeof(newSite));
+    assert(!FindUnique(ui, text.data(), text.size(), target));
+    ++text[15];
+    assert(FindUnique(ui, text.data(), text.size(), target) && ui.call == text.data() + 46);
+    ++text[42];
+    assert(!FindUnique(ui, text.data(), text.size(), target));
+}
+
 int main() {
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     CheckMatrixAxes();
@@ -1039,6 +1063,7 @@ int main() {
     CheckNestedFrames();
     CheckOverlayPath();
     CheckOverlayLayout();
+    CheckUISignature();
     CheckMenuBatGroups();
     CheckLocalPlans();
     CheckFireflyInterpolation();
